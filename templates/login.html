@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}Sign in · ZX OM FF  CONTROL{% endblock %}
+{% block content %}
+<section class="auth-layout">
+  <div class="auth-aside"><div class="eyebrow"><span class="pulse"></span> YOUR WORKSPACE</div><h1>Good to<br><span class="gradient-text">see you.</span></h1><p>Sign in to continue to your private control panel.</p><div class="aside-line"></div><small>ZX OM FF  CONTROL / ACCESS PORTAL</small></div>
+  <div class="auth-card"><div class="card-kicker">WELCOME BACK</div><h2>Sign in</h2><p class="muted">Enter your account details below.</p>
+    {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+    <form method="post" class="form-stack"><label>Username<input name="username" autocomplete="username" placeholder="Your username" required></label><label>Password<input type="password" name="password" autocomplete="current-password" placeholder="Your password" required></label><button class="btn btn-primary btn-full" type="submit">Continue <span>→</span></button></form>
+    <div class="auth-switch">New here? <a href="{{ url_for('register') }}">Create an account</a></div>
+  </div>
+</section>
+{% endblock %}

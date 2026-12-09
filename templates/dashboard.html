@@ -1,0 +1,87 @@
+{% extends "base.html" %}{% block title %}Dashboard · ZX OM FF {% endblock %}
+{% block head %}<meta name="description" content="ZX OM FF  dashboard">{% endblock %}
+{% block content %}
+<div class="dash-head"><div><div class="eyebrow"><span class="pulse"></span> CONTROL CENTER</div><h1>Dashboard<span class="heading-period">.</span></h1><p class="muted">Welcome back, {{ username }}. Here's your workspace overview.</p></div><div class="dash-status" id="connection"><i></i> CONNECTING</div></div>
+<section class="stats-grid">
+  <article class="stat-card"><span class="stat-label">MATCHES STARTED</span><strong id="s-spawned">0</strong><span class="stat-foot">Total spawned</span><span class="stat-symbol">↗</span></article>
+  <article class="stat-card"><span class="stat-label">MATCHES JOINED</span><strong id="s-joined">0</strong><span class="stat-foot">Join events</span><span class="stat-symbol">⌁</span></article>
+  <article class="stat-card"><span class="stat-label">COMPLETED</span><strong id="s-completed">0</strong><span class="stat-foot">Finished sessions</span><span class="stat-symbol">✓</span></article>
+  <article class="stat-card"><span class="stat-label">ACCOUNTS</span><strong id="s-accounts">0</strong><span class="stat-foot">In this run</span><span class="stat-symbol">▤</span></article>
+</section>
+<div class="dash-grid">
+  <section class="panel control-panel">
+    <div class="panel-heading"><div><span class="card-kicker">01 / CONFIGURATION</span><h2>Run control</h2></div><span class="panel-icon">⌘</span></div>
+    <form id="run-form" class="form-stack">
+      <label>Map code<input id="map-code" placeholder="Paste 36-character map code" maxlength="80" required></label>
+      <div class="two-fields"><label>Completion target<input id="target" type="number" min="1" value="1000"></label><label>Follow target UID <span class="optional">OPTIONAL</span><input id="follow-uid" type="number" min="0" placeholder="0"></label></div>
+      <div class="button-row"><button class="btn btn-primary" id="start-btn" type="submit">▶ Start workflow</button><button class="btn btn-danger" id="stop-btn" type="button">■ Stop</button><button class="btn btn-quiet" id="reset-btn" type="button">↺ Reset</button></div>
+      <div class="notice" id="run-message">Ready when you are. Check your configuration before starting.</div>
+    </form>
+    <div class="run-summary"><span>RUN STATUS</span><b id="run-status"><i class="status-dot"></i> IDLE</b></div>
+  </section>
+  <section class="panel account-panel">
+    <div class="panel-heading"><div><span class="card-kicker">02 / ACCOUNT LIBRARY</span><h2>Accounts</h2></div><span class="count-pill" id="account-count">0 saved</span></div>
+    <div class="account-actions"><label class="upload-btn">↑ Upload JSON / TXT<input type="file" id="account-file" accept=".json,.jsonl,.txt"></label><button class="btn btn-outline btn-small" id="clear-accounts">Clear list</button></div>
+    <div class="inline-add"><input id="new-uid" placeholder="UID"><input id="new-password" type="password" placeholder="Password"><button class="btn btn-primary btn-small" id="add-account">Add</button></div>
+    <textarea id="bulk-accounts" rows="3" placeholder="Or paste UID:password lines, one account per line"></textarea>
+    <button class="btn btn-outline btn-small" id="import-accounts">Import pasted accounts</button>
+    <div class="account-list" id="account-list"><div class="empty-state">Loading account list…</div></div>
+    <p class="tiny-note">Passwords are masked in this list. Keep your account file private.</p>
+  </section>
+</div>
+<section class="panel activity-panel">
+  <div class="panel-heading"><div><span class="card-kicker">03 / LIVE MONITOR</span><h2>Activity stream</h2></div><span class="live-tag">● LIVE</span></div>
+  <div class="log-toolbar"><span>RECENT EVENTS</span><button class="text-button" id="clear-view">Clear view</button></div>
+  <div class="log-window" id="log-window"><div class="empty-state">Waiting for activity…</div></div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n || 0).toLocaleString();
+async function api(url, options={}) {
+  const res = await fetch(url, {credentials:'same-origin', ...options});
+  const data = await res.json().catch(()=>({error:'Invalid server response'}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+const post = (url, body={}) => api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+function message(text, bad=false){ $('run-message').textContent=text; $('run-message').classList.toggle('error-text',bad); }
+function setRun(running){ $('run-status').innerHTML = running ? '<i class="status-dot active"></i> RUNNING' : '<i class="status-dot"></i> IDLE'; $('connection').innerHTML = '<i></i> CONNECTED'; $('connection').classList.add('connected'); }
+async function refreshStatus(){
+  try {
+    const d=await api('/api/status'); setRun(d.running);
+    $('s-spawned').textContent=fmt(d.total_spawned); $('s-joined').textContent=fmt(d.total_joined);
+    $('s-completed').textContent=fmt(d.total_completed); $('s-accounts').textContent=fmt((d.accounts||[]).length);
+    $('target').value = $('target').value || d.target || 1000;
+  } catch(e){ $('connection').textContent='● OFFLINE'; $('connection').classList.remove('connected'); }
+}
+async function refreshAccounts(){
+  try {
+    const d=await api('/api/accounts'); const list=$('account-list'); const arr=d.accounts||[];
+    $('account-count').textContent=arr.length+' saved';
+    if(!arr.length){list.innerHTML='<div class="empty-state">No personal accounts yet. Upload a file or add one above.</div>';return;}
+    list.innerHTML=arr.map(a=>`<div class="account-item"><span class="account-avatar">A</span><span class="account-uid">${escapeHtml(a.uid)}</span><span class="account-mask">${escapeHtml(a.password)}</span><button class="remove-account" data-uid="${encodeURIComponent(a.uid)}" aria-label="Remove account">×</button></div>`).join('');
+    list.querySelectorAll('.remove-account').forEach(b=>b.addEventListener('click',async()=>{try{await api('/api/accounts/'+b.dataset.uid,{method:'DELETE'});refreshAccounts();}catch(e){message(e.message,true);}}));
+  }catch(e){$('account-list').textContent=e.message;}
+}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+$('run-form').addEventListener('submit',async e=>{
+  e.preventDefault(); const map=$('map-code').value.trim();
+  if(map.replace(/^#?FREEFIRE/i,'').split('/')[0].trim().length!==36){message('Map code must contain exactly 36 characters.',true);return;}
+  $('start-btn').disabled=true; message('Starting workflow…');
+  try{const d=await post('/api/start',{map_code:map,target:Number($('target').value)||1000,follow_target_uid:Number($('follow-uid').value)||0});if(!d.ok)throw new Error(d.error);message('Start request accepted.');await refreshStatus();}
+  catch(err){message(err.message,true);}finally{$('start-btn').disabled=false;}
+});
+$('stop-btn').onclick=async()=>{try{const d=await post('/api/stop');if(!d.ok)throw new Error(d.error);message('Stop request sent.');refreshStatus();}catch(e){message(e.message,true);}};
+$('reset-btn').onclick=async()=>{if(!confirm('Reset counters and saved run state?'))return;try{const d=await post('/api/reset');if(!d.ok)throw new Error(d.error);message('Run state reset.');refreshStatus();}catch(e){message(e.message,true);}};
+$('add-account').onclick=async()=>{try{const d=await post('/api/accounts',{uid:$('new-uid').value,password:$('new-password').value});if(!d.ok)throw new Error(d.error);$('new-uid').value='';$('new-password').value='';message('Account saved.');refreshAccounts();}catch(e){message(e.message,true);}};
+$('import-accounts').onclick=async()=>{try{const d=await post('/api/accounts/import',{text:$('bulk-accounts').value});$('bulk-accounts').value='';message(`Imported ${d.added} account(s).`);refreshAccounts();}catch(e){message(e.message,true);}};
+$('account-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);try{const r=await fetch('/api/accounts/upload',{method:'POST',body:fd,credentials:'same-origin'});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||'Upload failed');message(`Imported ${d.added} account(s) · ${d.total} total.`);refreshAccounts();}catch(err){message(err.message,true);}e.target.value='';};
+$('clear-accounts').onclick=async()=>{if(!confirm('Remove all accounts from your personal list?'))return;try{await api('/api/accounts/all',{method:'DELETE'});message('Personal account list cleared.');refreshAccounts();}catch(e){message(e.message,true);}};
+$('clear-view').onclick=()=>{$('log-window').innerHTML='<div class="empty-state">View cleared. New events will appear here.</div>';};
+let logCursor=0;
+async function refreshLogs(){try{const d=await api('/api/logs?after='+logCursor+'&limit=100');logCursor=d.cursor;const win=$('log-window');if(d.logs&&d.logs.length){if(win.querySelector('.empty-state'))win.innerHTML='';d.logs.forEach(line=>{const div=document.createElement('div');div.className='log-line';div.textContent=line;win.appendChild(div);});win.scrollTop=win.scrollHeight;}}catch(e){}}
+refreshStatus();refreshAccounts();refreshLogs();setInterval(refreshStatus,2500);setInterval(refreshLogs,1800);setInterval(refreshAccounts,10000);
+</script>
+{% endblock %}

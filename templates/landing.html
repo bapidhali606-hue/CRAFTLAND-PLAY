@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% block title %}ZX OM FF  CONTROL · Home{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="hero-copy">
+    <div class="eyebrow"><span class="pulse"></span> MULTI-ACCOUNT CONTROL CENTER</div>
+    <h1>Control your<br><span class="gradient-text">workflow.</span></h1>
+    <p class="hero-lead">A clean command center to manage your account list, monitor sessions, and track activity from one place.</p>
+    <div class="hero-actions"><a class="btn btn-primary" href="{{ url_for('login') }}">Open dashboard <span>→</span></a><a class="btn btn-outline" href="{{ url_for('register') }}">Create account</a></div>
+    <div class="hero-note"><span class="mini-dot"></span> Secure sign-in · Personal workspace</div>
+  </div>
+  <div class="hero-visual">
+    <div class="visual-window">
+      <div class="window-top"><div class="window-dots"><b></b><b></b><b></b></div><span>LIVE OVERVIEW</span><span class="live-tag">● READY</span></div>
+      <div class="visual-content">
+        <div class="visual-label">SESSION SUMMARY</div>
+        <div class="visual-number">01<span> / CONTROL</span></div>
+        <div class="visual-bars"><i style="width:82%"></i><i style="width:56%"></i><i style="width:69%"></i></div>
+        <div class="visual-bottom"><span>ACCOUNT MANAGEMENT</span><span>ACTIVITY MONITOR</span></div>
+      </div>
+    </div>
+    <div class="float-card"><span class="float-icon">✦</span><div><b>One workspace</b><small>Everything in view</small></div></div>
+  </div>
+</section>
+<section class="feature-grid">
+  <article class="feature-card"><span class="feature-no">01</span><div class="feature-icon">⌘</div><h3>Central control</h3><p>Start, stop, and reset your configured workflow from one dashboard.</p></article>
+  <article class="feature-card"><span class="feature-no">02</span><div class="feature-icon">▤</div><h3>Account library</h3><p>Import account data from JSON or text and manage your own list.</p></article>
+  <article class="feature-card"><span class="feature-no">03</span><div class="feature-icon">⌁</div><h3>Live activity</h3><p>Keep an eye on session counters, account status, and recent events.</p></article>
+</section>
+{% endblock %}
