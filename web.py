@@ -1,5 +1,6 @@
 # RuN____Me.py
-import asyncio, json, os, re, sys, threading, time, hashlib, signal, traceback
+import asyncio, json, os, re, sys, threading, time, hashlib, signal, traceback, secrets
+from functools import wraps
 from pathlib import Path
 from flask import Flask, request, jsonify, session, redirect, render_template, url_for
 from datetime import timedelta
@@ -17,12 +18,35 @@ _USERS_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 _UACC_LOCK  = threading.Lock()
 
+ADMIN_FILE = BASE / "admin_data.json"
+_ADMIN_LOCK = threading.RLock()
+_ADMIN_OPS  = threading.Lock()
+# Users that are always admins (cannot be demoted / banned / deleted).
+ENV_ADMINS = {x.strip() for x in os.environ.get("ADMIN_USERS", "admin").split(",") if x.strip()}
+
+
+def _load_secret():
+    """Random per-install secret (a path-derived key could be guessed → forged admin sessions)."""
+    env = os.environ.get("SECRET_KEY")
+    if env: return env
+    f = BASE / ".secret_key"
+    try:
+        if f.exists():
+            k = f.read_text().strip()
+            if len(k) >= 32: return k
+        k = secrets.token_hex(32)
+        f.write_text(k)
+        try: os.chmod(f, 0o600)
+        except Exception: pass
+        return k
+    except Exception:
+        return secrets.token_hex(32)
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get(
-    "SECRET_KEY",
-    "ffbot-" + hashlib.sha256(str(BASE).encode()).hexdigest()[:32],
-)
+app.secret_key = _load_secret()
 app.permanent_session_lifetime = timedelta(days=7)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
 
 @app.errorhandler(404)
@@ -445,7 +469,7 @@ manager = BotManager()
 @app.route("/")
 def index():
     if "user" in session: return redirect(url_for("dashboard"))
-    return render_template("landing.html")
+    return render_template("index.html", page="landing")
 
 
 @app.route("/login", methods=["GET","POST"])
@@ -456,33 +480,37 @@ def login():
         p = request.form.get("password") or ""
         users = load_users()
         if u in users and users[u] == hash_pw(p):
+            if u in load_admin_data()["banned"]:
+                return render_template("index.html", page="login", error="This account has been disabled by an admin")
             session.permanent = True
             session["user"] = u
             return redirect(url_for("dashboard"))
-        return render_template("login.html", error="Invalid username or password")
-    return render_template("login.html")
+        return render_template("index.html", page="login", error="Invalid username or password")
+    return render_template("index.html", page="login", error=None)
 
 
 @app.route("/register", methods=["GET","POST"])
 def register():
     if "user" in session: return redirect(url_for("dashboard"))
+    if not load_admin_data()["registration_open"]:
+        return render_template("index.html", page="register", error="Registration is currently closed by the admin")
     if request.method == "POST":
         u = (request.form.get("username") or "").strip()
         p = request.form.get("password") or ""
         if not u or not p:
-            return render_template("register.html", error="Both fields required")
+            return render_template("index.html", page="register", error="Both fields required")
         if len(u) < 3:
-            return render_template("register.html", error="Username must be ≥ 3 chars")
+            return render_template("index.html", page="register", error="Username must be ≥ 3 chars")
         if len(p) < 6:
-            return render_template("register.html", error="Password must be ≥ 6 chars")
+            return render_template("index.html", page="register", error="Password must be ≥ 6 chars")
         users = load_users()
-        if u in users:
-            return render_template("register.html", error="Username taken")
+        if u in users or u in ENV_ADMINS:
+            return render_template("index.html", page="register", error="Username taken")
         users[u] = hash_pw(p); save_users(users)
         session.permanent = True
         session["user"] = u
         return redirect(url_for("dashboard"))
-    return render_template("register.html")
+    return render_template("index.html", page="register", error=None)
 
 
 @app.route("/favicon.ico")
@@ -498,7 +526,7 @@ def logout():
 @app.route("/dashboard")
 def dashboard():
     if "user" not in session: return redirect(url_for("login"))
-    return render_template("dashboard.html", username=session["user"])
+    return render_template("index.html", page="dashboard", username=session["user"])
 
 
 @app.route("/api/status")
@@ -701,6 +729,249 @@ def api_accounts_clear():
     all_accs[session["user"]] = []
     save_user_accounts_all(all_accs)
     return jsonify({"ok": True})
+
+
+# ═════════ Admin data (admin_data.json) ═════════
+def _admin_defaults():
+    return {"admins": [], "banned": [], "registration_open": True, "announcement": "", "audit": []}
+
+
+def load_admin_data():
+    with _ADMIN_LOCK:
+        d = _admin_defaults()
+        if ADMIN_FILE.exists():
+            try: d.update(json.loads(ADMIN_FILE.read_text()))
+            except Exception: pass
+        return d
+
+
+def save_admin_data(d):
+    with _ADMIN_LOCK: ADMIN_FILE.write_text(json.dumps(d, indent=2))
+
+
+def update_admin_data(fn):
+    with _ADMIN_LOCK:
+        d = load_admin_data(); r = fn(d); save_admin_data(d); return r
+
+
+def is_admin(u):
+    # The built-in "admin" account is always an administrator.
+    # ADMIN_USERS may add more protected administrator usernames.
+    return bool(u) and (u == "admin" or u in ENV_ADMINS or u in load_admin_data()["admins"])
+
+
+def audit(action, target="", detail=""):
+    me = session.get("user", "?")
+    def _f(d):
+        d["audit"].append({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "by": me,
+                           "action": action, "target": target, "detail": detail})
+        d["audit"] = d["audit"][-300:]
+    update_admin_data(_f)
+
+
+def _count_accounts(items):
+    n = 0
+    for a in items or []:
+        if _extract_uid_pw(a): n += 1
+    return n
+
+
+def admin_required(f):
+    @wraps(f)
+    def w(*a, **k):
+        api = request.path.startswith("/api/")
+        u = session.get("user")
+        if not u:
+            return (jsonify({"error": "unauthorized"}), 401) if api else redirect(url_for("login"))
+        if not is_admin(u):
+            return (jsonify({"error": "forbidden"}), 403) if api else ("", 404)
+        return f(*a, **k)
+    return w
+
+
+@app.before_request
+def _guard_session():
+    """Kick out deleted / banned users immediately."""
+    u = session.get("user")
+    if not u: return
+    if u not in load_users() or u in load_admin_data()["banned"]:
+        session.pop("user", None)
+        if request.path.startswith("/api/"): return jsonify({"error": "unauthorized"}), 401
+        return redirect(url_for("login"))
+
+
+@app.context_processor
+def _inject_globals():
+    u = session.get("user")
+    return {"is_admin": is_admin(u), "announcement": load_admin_data().get("announcement", "")}
+
+
+# ═════════ Admin routes ═════════
+@app.route("/admin")
+@admin_required
+def admin_panel():
+    return render_template("index.html", page="admin", username=session["user"])
+
+
+@app.route("/api/admin/overview")
+@admin_required
+def api_admin_overview():
+    users = load_users(); data = load_admin_data(); uacc = load_user_accounts_all()
+    st = manager.status()
+    weak = sorted(u for u, h in users.items() if h == hash_pw("admin"))
+    return jsonify({
+        "ok": True,
+        "users": len(users),
+        "admins": sum(1 for u in users if is_admin(u)),
+        "banned": sum(1 for u in users if u in data["banned"]),
+        "user_accounts": sum(_count_accounts(v) for v in uacc.values()),
+        "shared_accounts": len(load_accounts()),
+        "registration_open": data["registration_open"],
+        "announcement": data["announcement"],
+        "weak_password_users": weak,
+        "bot": {k: st[k] for k in ("running", "started_by", "map_code", "target", "total_spawned",
+                                   "total_joined", "total_completed", "total_likes_ok",
+                                   "total_likes_sent", "total_follows_ok", "total_follows_sent")}
+               | {"runners": len(st["accounts"])},
+        "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+
+
+@app.route("/api/admin/users", methods=["GET"])
+@admin_required
+def api_admin_users():
+    users = load_users(); banned = set(load_admin_data()["banned"]); uacc = load_user_accounts_all()
+    me = session["user"]
+    with manager.lock: owner = manager.started_by if manager.running else None
+    rows = [{
+        "username": u, "is_admin": is_admin(u), "protected": u in ENV_ADMINS,
+        "banned": u in banned, "accounts": _count_accounts(uacc.get(u)),
+        "is_self": u == me, "running": u == owner,
+    } for u in sorted(users, key=str.lower)]
+    return jsonify({"ok": True, "users": rows})
+
+
+@app.route("/api/admin/users", methods=["POST"])
+@admin_required
+def api_admin_users_create():
+    data = request.get_json(silent=True) or {}
+    u = str(data.get("username", "")).strip(); p = str(data.get("password", ""))
+    if not re.fullmatch(r"[\w.@-]{3,32}", u):
+        return jsonify({"ok": False, "error": "Username: 3-32 chars (letters, numbers, _ . - @)"}), 400
+    if len(p) < 6: return jsonify({"ok": False, "error": "Password must be at least 6 characters"}), 400
+    with _ADMIN_OPS:
+        users = load_users()
+        if u in users or u in ENV_ADMINS:
+            return jsonify({"ok": False, "error": "Username already exists"}), 400
+        users[u] = hash_pw(p); save_users(users)
+        if data.get("is_admin"):
+            update_admin_data(lambda d: d["admins"].append(u) if u not in d["admins"] else None)
+    audit("create_user", u, "admin" if data.get("is_admin") else "")
+    return jsonify({"ok": True, "message": f"User {u} created"})
+
+
+@app.route("/api/admin/user-action", methods=["POST"])
+@admin_required
+def api_admin_user_action():
+    data = request.get_json(silent=True) or {}
+    t = str(data.get("username", "")); act = str(data.get("action", ""))
+    me = session["user"]
+    def bad(msg, code=400): return jsonify({"ok": False, "error": msg}), code
+    with _ADMIN_OPS:
+        users = load_users()
+        if t not in users: return bad("User not found", 404)
+        risky = act in ("ban", "delete", "remove_admin")
+        if risky and t == me: return bad("You can't do this to your own account")
+        if risky and t in ENV_ADMINS: return bad("This is a protected admin account")
+
+        def stop_bot_if_owner():
+            with manager.lock: own = manager.running and manager.started_by == t
+            if own: manager.stop()
+
+        if act == "password":
+            p = str(data.get("password", ""))
+            if len(p) < 6: return bad("Password must be at least 6 characters")
+            users[t] = hash_pw(p); save_users(users); msg = f"Password updated for {t}"
+        elif act == "ban":
+            update_admin_data(lambda d: d["banned"].append(t) if t not in d["banned"] else None)
+            stop_bot_if_owner(); msg = f"{t} banned"
+        elif act == "unban":
+            update_admin_data(lambda d: d.__setitem__("banned", [x for x in d["banned"] if x != t]))
+            msg = f"{t} unbanned"
+        elif act == "make_admin":
+            update_admin_data(lambda d: d["admins"].append(t) if t not in d["admins"] else None)
+            msg = f"{t} is now an admin"
+        elif act == "remove_admin":
+            update_admin_data(lambda d: d.__setitem__("admins", [x for x in d["admins"] if x != t]))
+            msg = f"{t} is no longer an admin"
+        elif act == "clear_accounts":
+            a = load_user_accounts_all(); a[t] = []; save_user_accounts_all(a)
+            msg = f"Cleared game accounts of {t}"
+        elif act == "delete":
+            stop_bot_if_owner()
+            del users[t]; save_users(users)
+            a = load_user_accounts_all(); a.pop(t, None); save_user_accounts_all(a)
+            def _f(d):
+                d["admins"] = [x for x in d["admins"] if x != t]
+                d["banned"] = [x for x in d["banned"] if x != t]
+            update_admin_data(_f); msg = f"{t} deleted"
+        else:
+            return bad("Unknown action")
+    audit(act, t)
+    return jsonify({"ok": True, "message": msg})
+
+
+@app.route("/api/admin/user-accounts")
+@admin_required
+def api_admin_user_accounts():
+    u = request.args.get("u", "")
+    if u not in load_users(): return jsonify({"ok": False, "error": "User not found"}), 404
+    out = []
+    for a in load_user_accounts_all().get(u, []):
+        ext = _extract_uid_pw(a)
+        if ext: out.append({"uid": ext[0], "password": _mask(ext[1])})
+    return jsonify({"ok": True, "accounts": out})
+
+
+@app.route("/api/admin/settings", methods=["POST"])
+@admin_required
+def api_admin_settings():
+    data = request.get_json(silent=True) or {}
+    changed = []
+    def _f(d):
+        if "registration_open" in data:
+            d["registration_open"] = bool(data["registration_open"]); changed.append(f"registration={'open' if d['registration_open'] else 'closed'}")
+        if "announcement" in data:
+            d["announcement"] = str(data["announcement"]).strip()[:300]; changed.append("announcement")
+    update_admin_data(_f)
+    audit("settings", "", ", ".join(changed))
+    return jsonify({"ok": True, "message": "Settings saved"})
+
+
+@app.route("/api/admin/bot", methods=["GET"])
+@admin_required
+def api_admin_bot():
+    st = manager.status(); st.pop("logs", None)
+    return jsonify({"ok": True, **st})
+
+
+@app.route("/api/admin/bot", methods=["POST"])
+@admin_required
+def api_admin_bot_action():
+    act = str((request.get_json(silent=True) or {}).get("action", ""))
+    if act == "stop": r = manager.stop()
+    elif act == "reset": r = manager.reset()
+    elif act == "stop_reset":
+        manager.stop(); r = manager.reset()
+    else: return jsonify({"ok": False, "error": "Unknown action"}), 400
+    audit("bot_" + act)
+    return jsonify(r)
+
+
+@app.route("/api/admin/audit")
+@admin_required
+def api_admin_audit():
+    return jsonify({"ok": True, "audit": list(reversed(load_admin_data()["audit"]))[:100]})
 
 
 _ensure_default_admin()
